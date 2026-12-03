@@ -1,8 +1,9 @@
 TIME          LOTSIZE
 PERIODS       IMPLICIT
-    X1        BAL1      P1
-    X2        BAL2      P2
-    X3        BAL3      P3
-    X4        BAL4      P4
-    X5        BAL5      P5
+    X1        CAP1      P1
+    I1        BAL1      P2
+    I2        BAL2      P3
+    I3        BAL3      P4
+    I4        BAL4      P5
+    I5        BAL5      P6
 ENDATA

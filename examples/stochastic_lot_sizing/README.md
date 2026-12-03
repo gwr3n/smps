@@ -7,18 +7,18 @@ are unchanged. No parser/library changes are required.
 ## Files and execution
 
 - [lot_sizing.cor](lot_sizing.cor): nominal linear integer model (high/high path).
-- [lot_sizing.tim](lot_sizing.tim): five decision periods.
-- [lot_sizing.sto](lot_sizing.sto): demand branches and setup coefficient changes.
+- [lot_sizing.tim](lot_sizing.tim): six information stages for five operating periods.
+- [lot_sizing.sto](lot_sizing.sto): demand branches.
 - [solve.py](solve.py): solve using this repository's FORTRAN reader and Gurobi.
-- [test_model.py](test_model.py): independent scenario-indexed OPL translation,
-  data checks, optimal-value comparison and original-constraint feasibility check.
+- [test_model.py](test_model.py): scenario-indexed OPL translation, data checks,
+  nonanticipativity regressions, independent dynamic programming, and policy feasibility.
 
 With the repository's documented environment installed, run from the repository
 root:
 
 ```bash
 conda activate smps-fortran
-python examples/stochastic_lot_sizing/solve.py
+python -m examples.stochastic_lot_sizing.solve
 python -m pytest examples/stochastic_lot_sizing/test_model.py -q
 ```
 
@@ -32,7 +32,7 @@ integer closing inventory and `Yt` is a binary setup decision. Rows encode:
 
 - `BALt`: production + previous inventory - closing inventory = demand
   (initial inventory is zero).
-- `CAPt`: production - remaining-demand bound * setup <= 0.
+- `CAPt`: production - maximum-remaining-demand bound * setup <= 0.
 - `MINt`: setup - production <= 0.
 
 The objective is expected setup + production + holding cost, including period-5
@@ -40,59 +40,61 @@ holding cost. The core stores **unweighted** costs; the library applies node
 reach probabilities. There is no added terminal-inventory equality or capacity
 restriction beyond the original setup/production bounds.
 
-Demand is observed **before** the current period's decisions, matching `Linked`.
-Period 1 is shared by all scenarios; period 2 has high/low demand nodes; period 3
-separates all four histories. Periods 4 and 5 retain those histories even though
-their demands are deterministic. All three decisions are shared at each common
-node, replacing the explicit OPL nonanticipativity equalities. There are 15
-decision nodes, 45 variables and 45 constraints in the deterministic equivalent.
+Setup and production in period `t` use only demands through `t-1`; closing
+inventory also reflects demand `t`. All scenarios share production and setup
+in periods 1 and 2. Period-3 production can depend on period-2 demand, and
+period-4 production can depend on both uncertain demands. Inventories first
+separate in period 2. The OPL model uses one pre-period history relation to link
+setup, production and **opening** inventory `I[t-1]`, rather than closing `I[t]`.
 
-| Scenario | Probability | Demands, periods 1-5 | Parent | First different period |
+The SMPS time partition implements this distinction:
+
+| Information stage | Variables | Rows |
+| --- | --- | --- |
+| P1 | X1, Y1 | CAP1, MIN1 |
+| P2 | I1, X2, Y2 | BAL1, CAP2, MIN2 |
+| P3 | I2, X3, Y3 | BAL2, CAP3, MIN3 |
+| P4 | I3, X4, Y4 | BAL3, CAP4, MIN4 |
+| P5 | I4, X5, Y5 | BAL4, CAP5, MIN5 |
+| P6 | I5 | BAL5 |
+
+There are 16 information nodes, 39 variables and 39 constraints in the
+deterministic equivalent. The final stage has only terminal inventory.
+
+| Scenario | Probability | Demands, periods 1-5 | Parent | First different information stage |
 | --- | --- | --- | --- | --- |
 | hh | 0.25 | 20, 15, 25, 10, 20 | ROOT | P1 |
-| hl | 0.25 | 20, 15, 20, 10, 20 | hh | P3 |
-| lh | 0.25 | 20, 10, 25, 10, 20 | hh | P2 |
-| ll | 0.25 | 20, 10, 20, 10, 20 | lh | P3 |
+| hl | 0.25 | 20, 15, 20, 10, 20 | hh | P4 |
+| lh | 0.25 | 20, 10, 25, 10, 20 | hh | P3 |
+| ll | 0.25 | 20, 10, 20, 10, 20 | lh | P4 |
 
 SMPS `SC` probabilities here are unconditional leaf probabilities, not the 0.5
 conditional branch probabilities. Child scenarios inherit unchanged parent
 data.
 
-### Future-dependent setup bounds
+### Setup bounds and terminal inventory
 
-The OPL bound sums each scenario's remaining demand, which can differ even
-before that future demand is observed. Simply putting the high/high bounds in
-the core would **not** preserve the original feasible set.
-
-Because production and setup are equal across linked scenarios, their combined
-upper bounds are exactly equivalent to using the **minimum remaining demand
-over scenarios sharing that decision node**. This makes each coefficient
-adapted to the node without changing the model:
-
-| Period | Information node | Remaining-demand bound |
-| --- | --- | --- |
-| 1 | all scenarios | 80 |
-| 2 | high / low | 65 / 60 |
-| 3 | hh / hl / lh / ll | 55 / 50 / 55 / 50 |
-| 4 | each history | 30 |
-| 5 | each history | 20 |
-
-The stochastic file therefore changes both the balance RHS and, where needed,
-the coefficient of `Yt` in `CAPt`. Integrality, the lower setup link, initial
-inventory, probabilities and every cost match the supplied data.
+The deterministic linking bounds are **maximum** total remaining demands:
+`[90, 70, 55, 30, 20]`. They are not physical production capacities. Using each
+scenario's realised remaining demand would restrict shared production to the
+minimum over its descendants, excluding useful hedging policies. For example,
+producing 85 initially is optimal although scenario `ll` has total demand 80.
+Its five units of terminal stock incur holding cost; no terminal-zero constraint
+or salvage credit is present. Only balance right-hand sides change by scenario.
 
 ## Verified solution
 
 The SMPS model and independent OPL translation both solve to an expected total
-cost of **574.25**. One optimal policy is below; vectors list periods 1-5.
+cost of **556.625**, also verified by independent dynamic programming and an
+actual OPL/CPLEX solve. One optimal policy is below; vectors list periods 1-5.
 
 | Scenario | Production | Closing inventory | Setup |
 | --- | --- | --- | --- |
-| hh | 60, 0, 0, 30, 0 | 40, 25, 0, 20, 0 | 1, 0, 0, 1, 0 |
-| hl | 60, 0, 0, 25, 0 | 40, 25, 5, 20, 0 | 1, 0, 0, 1, 0 |
-| lh | 60, 0, 0, 25, 0 | 40, 30, 5, 20, 0 | 1, 0, 0, 1, 0 |
-| ll | 60, 0, 0, 0, 20 | 40, 30, 10, 0, 0 | 1, 0, 0, 0, 1 |
+| hh | 85, 0, 0, 5, 0 | 65, 50, 25, 20, 0 | 1, 0, 0, 1, 0 |
+| hl | 85, 0, 0, 0, 0 | 65, 50, 30, 20, 0 | 1, 0, 0, 0, 0 |
+| lh | 85, 0, 0, 0, 0 | 65, 55, 30, 20, 0 | 1, 0, 0, 0, 0 |
+| ll | 85, 0, 0, 0, 0 | 65, 55, 35, 25, 5 | 1, 0, 0, 0, 0 |
 
-The test also fixes the original scenario-indexed formulation to the SMPS
-solution and resolves it, checking feasibility against every original balance,
-setup bound and nonanticipativity equality.
+The test fixes the corrected scenario-indexed formulation to the SMPS solution
+and resolves it, checking every balance, setup bound and nonanticipativity
+equality. Separate regressions reject production choices based on current demand.
